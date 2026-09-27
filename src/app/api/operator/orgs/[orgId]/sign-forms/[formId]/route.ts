@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { ddbDocClient, s3Client, TABLE, SIGN_BUCKET } from '@/lib/aws'
 import { isReadType, validateLayout } from '@/lib/sign-form'
 import type { FormField } from '@/lib/sign-form'
-import {
+import { loadCurrentForm,
   requireOperator, orgExists, isSafeId, pointerKey, versionKey, sampleKey, isTransactionConflict,
 } from '@/lib/sign-forms-server'
 
@@ -23,16 +23,7 @@ const SAMPLE_URL_SECONDS = 900   // long enough for an editing session to load e
 
 type Params = { params: { orgId: string; formId: string } }
 
-async function loadCurrent(orgId: string, formId: string) {
-  const db = ddbDocClient()
-  const pointer = await db.send(new GetCommand({ TableName: TABLE, Key: pointerKey(orgId, formId) }))
-  if (!pointer.Item || pointer.Item.form_status === 'ARCHIVED') return null
-  const version = await db.send(new GetCommand({
-    TableName: TABLE, Key: versionKey(orgId, formId, pointer.Item.current_version as number),
-  }))
-  if (!version.Item) return null
-  return { pointer: pointer.Item, version: version.Item }
-}
+const loadCurrent = loadCurrentForm
 
 // The current version of one form plus a short-lived link to its sample PDF,
 // for the editor.
@@ -79,6 +70,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
       fields:      version.fields ?? [],
       anchors:     version.anchors ?? [],
       role_defaults: version.role_defaults ?? [],
+      standard_document: version.standard_document === true,
     },
   })
 }
@@ -150,12 +142,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
             TableName: TABLE,
             Key: pointerKey(orgId, formId),
             UpdateExpression:
-              'SET current_version = :next, #n = :name, #roles = :roles, anchors = :anchors, read_boxes = :reads, role_defaults = :rd, field_count = :fc, #valid = :valid, updated_at = :now, updated_by = :by',
+              'SET current_version = :next, #n = :name, #roles = :roles, anchors = :anchors, read_boxes = :reads, role_defaults = :rd, standard_document = :sd, field_count = :fc, #valid = :valid, updated_at = :now, updated_by = :by',
             ConditionExpression: 'current_version = :base',
             // name and roles are DynamoDB reserved words (a bare one is rejected by the real service, which mocked tests cannot catch)
             ExpressionAttributeNames: { '#n': 'name', '#roles': 'roles', '#valid': 'valid' },
             ExpressionAttributeValues: {
-              ':next': next, ':base': body.baseVersion, ':name': layout.name, ':roles': layout.roles, ':anchors': layout.anchors, ':reads': readBoxes(layout.fields), ':rd': layout.role_defaults,
+              ':next': next, ':base': body.baseVersion, ':name': layout.name, ':roles': layout.roles, ':anchors': layout.anchors, ':reads': readBoxes(layout.fields), ':rd': layout.role_defaults, ':sd': layout.standard_document === true,
               ':fc': layout.fields.length, ':valid': checked.valid, ':now': now, ':by': auth.claims.email,
             },
           },

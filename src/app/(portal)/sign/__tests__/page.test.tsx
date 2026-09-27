@@ -9,8 +9,8 @@ import SignSessionsPage from '../page'
 const json = (body: unknown, ok = true, status = 200) => ({ ok, status, json: async () => body }) as Response
 
 const session = (over: Record<string, unknown>) => ({
-  sessionId: 's', status: 'SIGNED', createdAt: 'c', updatedAt: 'u', submissionId: null, completedKey: 'sign/completed/s/completed.pdf',
-  completedSha256: null, documentsDeleted: false, signers: [{ signerId: 'a', name: 'Thandi', email: 't@example.com', status: 'SIGNED' }], ...over,
+  sessionId: 's', status: 'SIGNED', createdAt: 'c', updatedAt: 'u', submissionId: null, documentName: null, completedKey: 'sign/completed/s/completed.pdf',
+  completedSha256: null, signers: [{ signerId: 'a', name: 'Thandi', email: 't@example.com', status: 'SIGNED' }], ...over,
 })
 
 function serve(sessions: unknown[], del: Response = json({ ok: true })) {
@@ -35,12 +35,12 @@ describe('Sign sessions page: deleting documents', () => {
     expect(screen.getAllByRole('button', { name: 'Delete documents' })).toHaveLength(1)
   })
 
-  it('warns that it cannot be undone (and to download a signed copy first), then deletes', async () => {
-    const fetchMock = serve([session({ sessionId: 'done' })])
+  it('warns that it cannot be undone (and to download a signed copy first), then deletes and drops the row', async () => {
+    const fetchMock = serve([session({ sessionId: 'done', documentName: 'New AOA' })])
     render(<SignSessionsPage />)
     fireEvent.click(await screen.findByRole('button', { name: 'Delete documents' }))
     expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/cannot be undone.*Download the signed copy first/))
-    await screen.findByText('Documents deleted.')
+    await waitFor(() => expect(screen.queryByText('New AOA')).not.toBeInTheDocument())
     expect(fetchMock).toHaveBeenCalledWith('/api/sign/sessions/done/documents', { method: 'DELETE' })
   })
 
@@ -59,12 +59,12 @@ describe('Sign sessions page: deleting documents', () => {
     await screen.findByText('Could not delete the documents. Please try again.')
   })
 
-  it('a session whose documents are gone says so, with no view, delete or resend', async () => {
-    serve([session({ status: 'EXPIRED', documentsDeleted: true, completedKey: null, signers: [{ signerId: 'a', name: '', email: '', status: 'EXPIRED' }] })])
+  it('titles a session with its document name, never "Standalone document"', async () => {
+    serve([session({ sessionId: 'f', documentName: 'New AOA' }), session({ sessionId: 'x', createdAt: 'b' })])
     render(<SignSessionsPage />)
-    await screen.findByText('Documents deleted')
-    expect(screen.queryByRole('button', { name: /Delete documents|View document|Send new link|Cancel/ })).not.toBeInTheDocument()
-    expect(screen.getByText('Signer')).toBeInTheDocument()     // no name is kept
+    await screen.findByText('New AOA')
+    expect(screen.getByText('Document')).toBeInTheDocument()
+    expect(screen.queryByText('Standalone document')).not.toBeInTheDocument()
   })
 })
 
@@ -85,7 +85,8 @@ describe('Sign sessions page: paging and refreshing', () => {
     vi.stubGlobal('fetch', fetchMock)
     return fetchMock
   }
-  const listCalls = (fetchMock: ReturnType<typeof serveInPages>) => fetchMock.mock.calls.filter(c => String(c[0]).startsWith('/api/sign/sessions')).length
+  // only the sessions list; the Available forms section loads once on its own
+  const listCalls = (fetchMock: { mock: { calls: unknown[][] } }) => fetchMock.mock.calls.filter(c => String(c[0]).startsWith('/api/sign/sessions')).length
 
   it('shows the newest page with Load more, and Load more adds the older ones below and then goes away', async () => {
     const fetchMock = serveInPages()
@@ -114,11 +115,11 @@ describe('Sign sessions page: paging and refreshing', () => {
     const fetchMock = vi.fn(async () => json({ sessions: rows(1, 1, 'PENDING'), nextCursor: null }))
     vi.stubGlobal('fetch', fetchMock)
     render(<SignSessionsPage />)
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(listCalls(fetchMock)).toBe(1))
     await vi.advanceTimersByTimeAsync(14000)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(listCalls(fetchMock)).toBe(1)
     await vi.advanceTimersByTimeAsync(2000)
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(listCalls(fetchMock)).toBe(2))
   })
 
   it('does not refresh at all when every session is finished', async () => {
@@ -136,8 +137,47 @@ describe('Sign sessions page: paging and refreshing', () => {
     const fetchMock = vi.fn(async () => json({ sessions: rows(1, 1, 'PENDING'), nextCursor: null }))
     vi.stubGlobal('fetch', fetchMock)
     render(<SignSessionsPage />)
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(listCalls(fetchMock)).toBe(1))
     await vi.advanceTimersByTimeAsync(60000)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(listCalls(fetchMock)).toBe(1)
+  })
+})
+
+describe('Sign sessions page: available forms', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  function serveForms(forms: unknown, ok = true) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/sign/sessions') return json({ sessions: [] })
+      if (url === '/api/sign/forms') return ok ? json({ forms }) : json({}, false, 500)
+      return json({}, false, 404)
+    }))
+  }
+
+  it('lists each form the organisation can send, with a Send button that opens it already chosen', async () => {
+    serveForms([
+      { formId: 'aoa', name: 'New AOA', pageCount: 3, roles: ['Customer', 'Witness 1'], anchors: [] },
+      { formId: 'popi', name: 'POPI Agreement', pageCount: 1, roles: ['Customer'], anchors: [], standardDocument: true },
+    ])
+    render(<SignSessionsPage />)
+    await screen.findByText('New AOA')
+    expect(screen.getByText(/3 pages · signed by Customer, Witness 1/)).toBeInTheDocument()
+    expect(screen.getByText(/1 page · signed by Customer · no upload needed/)).toBeInTheDocument()
+    expect(screen.getAllByRole('link', { name: 'Send' }).map(a => a.getAttribute('href')))
+      .toEqual(['/sign/send?form=aoa', '/sign/send?form=popi'])
+    expect(screen.getAllByRole('link', { name: 'Preview' }).map(a => a.getAttribute('href')))
+      .toEqual(['/sign/forms/aoa/preview', '/sign/forms/popi/preview'])
+  })
+
+  it('says when no forms are set up yet', async () => {
+    serveForms([])
+    render(<SignSessionsPage />)
+    await screen.findByText('No forms are set up yet')
+  })
+
+  it('says when the forms could not be loaded', async () => {
+    serveForms(null, false)
+    render(<SignSessionsPage />)
+    await screen.findByText('Your forms could not be loaded. Please reload the page.')
   })
 })

@@ -29,6 +29,7 @@ export interface EditorInitial {
     fields:      FormField[]
     anchors?:    FormAnchor[]
     role_defaults?: RoleDefault[]
+    standard_document?: boolean
   }
 }
 
@@ -56,6 +57,7 @@ export default function SignFormEditor({ orgId, formId, initial }: { orgId: stri
   const [roles, setRoles]       = useState(initial.layout.roles)
   const [fields, setFields]     = useState<FormField[]>(initial.layout.fields)
   const [anchors, setAnchors]   = useState<FormAnchor[]>(initial.layout.anchors ?? [])
+  const [standardDocument, setStandardDocument] = useState(initial.layout.standard_document === true)
   const [suggesting, setSuggesting] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [roleDefaults, setRoleDefaults] = useState<RoleDefault[]>(initial.layout.role_defaults ?? [])
@@ -129,10 +131,12 @@ export default function SignFormEditor({ orgId, formId, initial }: { orgId: stri
     // Keep a hand-written instruction; swap a default for the new type's default.
     if (field.instruction === DEFAULT_INSTRUCTIONS[field.field_type]) next.instruction = DEFAULT_INSTRUCTIONS[type]
     if (type === 'date') next.date_format = field.date_format ?? 'iso'
+    if (type === 'choice') { next.choice_group = field.choice_group ?? ''; next.option = field.option ?? '' }
     setFields(fs => fs.map(f => {
       if (f.field_id !== field.field_id) return f
       const merged = { ...f, ...next }
       if (type !== 'date') delete merged.date_format
+      if (type !== 'choice') { delete merged.choice_group; delete merged.option }
       return merged
     }))
     setDirty(true)
@@ -274,7 +278,7 @@ export default function SignFormEditor({ orgId, formId, initial }: { orgId: stri
   // ---- save ----
   async function save() {
     setNotice(null)
-    const payload = { name, page_count: pageCount, page_width: pageWidth, page_height: pageHeight, roles, fields, anchors, role_defaults: roleDefaults.filter(d => d.name.trim() || d.email.trim()) }
+    const payload = { name, page_count: pageCount, page_width: pageWidth, page_height: pageHeight, roles, fields, anchors, role_defaults: roleDefaults.filter(d => d.name.trim() || d.email.trim()), standard_document: standardDocument }
     const checked = validateLayout(payload)
     if (!checked.ok) { setNotice({ kind: 'error', text: checked.errors[0], warnings: checked.errors.slice(1) }); return }
 
@@ -384,6 +388,11 @@ export default function SignFormEditor({ orgId, formId, initial }: { orgId: stri
           <label className={labelCls} htmlFor="sf-name">Form name</label>
           <input id="sf-name" className={inputCls} value={name} maxLength={80}
                  onChange={e => { setName(e.target.value); setDirty(true) }} />
+          <label className="flex items-start gap-2 mt-3 text-[12px] text-gray-600 cursor-pointer">
+            <input type="checkbox" checked={standardDocument} className="mt-0.5"
+                   onChange={e => { setStandardDocument(e.target.checked); setDirty(true) }} />
+            <span>Same document for everyone. Nothing is uploaded when it is sent (a consent or an acknowledgement).</span>
+          </label>
           <div className="flex items-center justify-between gap-3 mt-3">
             <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold ${
               valid && !dirty ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>
@@ -521,6 +530,20 @@ export default function SignFormEditor({ orgId, formId, initial }: { orgId: stri
                         onChange={e => patchField(selected.field_id, { date_format: e.target.value as DateFormat })}>
                   {DATE_FORMATS.map(d => <option key={d} value={d}>{DATE_FORMAT_LABELS[d]}</option>)}
                 </select>
+              </div>
+            )}
+            {selected.field_type === 'choice' && (
+              <div className="grid grid-cols-2 gap-2 mb-2">
+                <div>
+                  <label className={labelCls} htmlFor="sf-sel-option">Printed option under this box</label>
+                  <input id="sf-sel-option" className={inputCls} value={selected.option ?? ''} maxLength={40} placeholder="For example is not"
+                         onChange={e => patchField(selected.field_id, { option: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="sf-sel-group">Question name (same for each option)</label>
+                  <input id="sf-sel-group" className={inputCls} value={selected.choice_group ?? ''} maxLength={40} placeholder="For example occupied"
+                         onChange={e => patchField(selected.field_id, { choice_group: e.target.value })} />
+                </div>
               </div>
             )}
             {isReadType(selected.field_type) ? (
